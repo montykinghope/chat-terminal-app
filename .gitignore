@@ -1,0 +1,9 @@
+# Build output
+dist/
+
+# Generated icon artifacts (regenerated from assets/icon-1024.png by build.sh)
+assets/AppIcon.icns
+assets/AppIcon.iconset/
+
+# macOS cruft
+.DS_Store
