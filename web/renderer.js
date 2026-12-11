@@ -592,11 +592,11 @@ sendBtn.addEventListener('click', () => {
   sendInput();
 });
 
-// ----- Voice recording (local whisper) -----
+// ----- Voice recording (local Moonshine) -----
 
 let recordingState = 'idle'; // 'idle' | 'recording' | 'transcribing'
 // Tracks the last inserted transcript so the retry button can replace it
-// in place when whisper loops on the first decode.
+// in place when the user re-runs transcription.
 let lastTranscript = null; // { text, start, end }
 
 function setRecordingState(next) {
@@ -609,7 +609,7 @@ function setRecordingState(next) {
     recordBtn.title = 'Transcribing…';
     recordBtn.disabled = true;
   } else {
-    recordBtn.title = 'Record voice (whisper)';
+    recordBtn.title = 'Record voice (Moonshine)';
     recordBtn.disabled = false;
   }
 }
@@ -676,7 +676,8 @@ retryBtn.addEventListener('click', async () => {
   const originalTitle = retryBtn.title;
   retryBtn.title = 'Retrying transcription…';
   try {
-    // Higher temperature breaks whisper out of the looping greedy decode.
+    // Re-run transcription on the same clip. Moonshine ignores the argument
+    // (it's deterministic and has no temperature knob); kept for API parity.
     const newText = await window.term.retryLastTranscription(0.4);
     if (!newText) return;
 

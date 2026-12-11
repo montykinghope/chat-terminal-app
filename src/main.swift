@@ -403,7 +403,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNa
         let url = URL(fileURLWithPath: tmpDir).appendingPathComponent("chat-terminal-recording-\(Int(Date().timeIntervalSince1970)).wav")
         audioRecordingURL = url
 
-        // 16kHz mono PCM WAV — what whisper-cli expects, no conversion needed.
+        // 16kHz mono PCM WAV — exactly what Moonshine expects, no conversion needed.
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatLinearPCM,
             AVSampleRateKey: 16000,
@@ -438,15 +438,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNa
         audioRecorder = nil
 
         // Clean up the prior retry-eligible recording, then keep this one
-        // around so the user can re-run whisper at higher temperature if the
-        // first decode loops.
+        // around so the user can re-transcribe if they want to.
         if let prev = lastTranscribedAudioURL, prev != url {
             try? FileManager.default.removeItem(at: prev)
         }
         lastTranscribedAudioURL = url
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = self?.transcribeWithWhisper(audioURL: url, temperature: 0.0) ?? .failure("App went away")
+            let result = self?.transcribeWithMoonshine(audioURL: url) ?? .failure("App went away")
             DispatchQueue.main.async {
                 switch result {
                 case .success(let text):
@@ -463,8 +462,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNa
             rejectInvoke(reqId: reqId, error: "No previous recording available to retry")
             return
         }
+        // Moonshine is deterministic and has no temperature knob, so retry just
+        // re-runs transcription on the same clip. We keep the parameter to hold
+        // the JS bridge signature stable; it's intentionally unused.
+        _ = temperature
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = self?.transcribeWithWhisper(audioURL: url, temperature: temperature) ?? .failure("App went away")
+            let result = self?.transcribeWithMoonshine(audioURL: url) ?? .failure("App went away")
             DispatchQueue.main.async {
                 switch result {
                 case .success(let text):
@@ -490,47 +493,37 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNa
         case failure(String)
     }
 
-    private func transcribeWithWhisper(audioURL: URL, temperature: Double) -> TranscribeResult {
+    private func transcribeWithMoonshine(audioURL: URL) -> TranscribeResult {
         let fm = FileManager.default
-
-        // Locate whisper-cli. Homebrew Apple Silicon install puts it here.
-        let candidatesCLI = [
-            "/opt/homebrew/bin/whisper-cli",
-            "/usr/local/bin/whisper-cli",
-        ]
-        guard let whisperBin = candidatesCLI.first(where: { fm.isExecutableFile(atPath: $0) }) else {
-            return .failure("whisper-cli not found (looked in /opt/homebrew/bin and /usr/local/bin)")
-        }
-
-        // Locate the model. User has it under Wispr at Home; honor an env override.
         let home = NSHomeDirectory()
-        let candidatesModel = [
-            ProcessInfo.processInfo.environment["WHISPER_MODEL"] ?? "",
-            "\(home)/Documents/Wispr at Home/models/ggml-large-v3-turbo-q5_0.bin",
-            "\(home)/Documents/Demos and Apps/Wispr at Home/models/ggml-large-v3-turbo-q5_0.bin",
+
+        // Locate this app's own venv Python that has moonshine-voice installed.
+        // The setup script (scripts/setup_moonshine.sh) builds it at the path
+        // below; MOONSHINE_PYTHON overrides for a custom interpreter. The model
+        // weights themselves live in a shared OS cache (~/Library/Caches/
+        // moonshine_voice), so they download once and any app reuses them — the
+        // venv is the only per-app piece.
+        let candidatesPython = [
+            ProcessInfo.processInfo.environment["MOONSHINE_PYTHON"] ?? "",
+            "\(home)/.chat-terminal/moonshine-venv/bin/python3",
         ].filter { !$0.isEmpty }
-        guard let model = candidatesModel.first(where: { fm.fileExists(atPath: $0) }) else {
-            return .failure("Whisper model not found. Set WHISPER_MODEL env var to a ggml model path.")
+        guard let python = candidatesPython.first(where: { fm.isExecutableFile(atPath: $0) }) else {
+            return .failure("Moonshine venv not found. Run scripts/setup_moonshine.sh (or set MOONSHINE_PYTHON to a python with moonshine-voice).")
         }
 
-        // Anti-loop flags:
-        //   --max-context 0   stops prior-segment text from priming the next segment
-        //   --suppress-nst    suppress non-speech tokens that often trigger loops in quiet patches
-        //   --no-prints       quiet the model-load log so stdout is just the transcript
-        // The temperature is parameterized so the JS layer can request a higher
-        // value on retry when the first decode loops anyway.
+        // Locate the transcription script. Bundled into Resources by build.sh;
+        // fall back to the repo copy for `swift run`-style dev builds.
+        let candidatesScript = [
+            Bundle.main.resourcePath.map { "\($0)/transcribe_moonshine.py" } ?? "",
+            "\(home)/Documents/Demos and Apps/chat-terminal/scripts/transcribe_moonshine.py",
+        ].filter { !$0.isEmpty }
+        guard let script = candidatesScript.first(where: { fm.fileExists(atPath: $0) }) else {
+            return .failure("transcribe_moonshine.py not found in app bundle")
+        }
+
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: whisperBin)
-        process.arguments = [
-            "--model", model,
-            "--language", "en",
-            "--no-timestamps",
-            "--max-context", "0",
-            "--suppress-nst",
-            "--no-prints",
-            "--temperature", String(format: "%.2f", temperature),
-            "--file", audioURL.path,
-        ]
+        process.executableURL = URL(fileURLWithPath: python)
+        process.arguments = [script, audioURL.path]
         let outPipe = Pipe()
         let errPipe = Pipe()
         process.standardOutput = outPipe
@@ -539,7 +532,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNa
         do {
             try process.run()
         } catch {
-            return .failure("Failed to run whisper-cli: \(error.localizedDescription)")
+            return .failure("Failed to run Moonshine: \(error.localizedDescription)")
         }
         process.waitUntilExit()
 
@@ -549,16 +542,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNa
 
         if process.terminationStatus != 0 {
             let stderr = String(data: errData, encoding: .utf8) ?? ""
-            return .failure("whisper-cli exited \(process.terminationStatus): \(stderr.prefix(300))")
+            return .failure("Moonshine exited \(process.terminationStatus): \(stderr.suffix(300))")
         }
 
-        let text = stdout
-            .split(separator: "\n")
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty && !$0.hasPrefix("[") }
-            .joined(separator: " ")
-            .trimmingCharacters(in: .whitespaces)
-
+        let text = stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         return .success(text)
     }
 

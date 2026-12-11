@@ -34,6 +34,6 @@
         <false/>
     </dict>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Chat Terminal needs the microphone to record voice and transcribe it locally with Whisper.</string>
+    <string>Chat Terminal needs the microphone to record voice and transcribe it locally with Moonshine.</string>
 </dict>
 </plist>

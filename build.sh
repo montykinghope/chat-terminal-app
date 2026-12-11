@@ -62,6 +62,9 @@ cp web/lib/xterm.js "${APP_DIR}/Contents/Resources/web/lib/xterm.js"
 cp web/lib/xterm.css "${APP_DIR}/Contents/Resources/web/lib/xterm.css"
 cp web/lib/xterm-addon-fit.js "${APP_DIR}/Contents/Resources/web/lib/xterm-addon-fit.js"
 
+echo "==> Copying Moonshine transcription script"
+cp scripts/transcribe_moonshine.py "${APP_DIR}/Contents/Resources/transcribe_moonshine.py"
+
 echo "==> Ad-hoc codesign"
 codesign --force --deep --sign - "${APP_DIR}" 2>&1 | sed 's/^/    /' || true
 
